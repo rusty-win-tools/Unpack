@@ -6,7 +6,7 @@ A native Windows archive browser, extractor and ZIP creator. Unpack reads ZIP, R
 
 ## Windows downloads
 
-Sign in to GitHub with access to this repository. Check **Settings > System > About > System type** if you're unsure which file to use.
+Choose the download that matches **Settings > System > About > System type**. No GitHub account is required.
 
 | Your PC | Installer | Portable |
 | --- | --- | --- |
@@ -17,7 +17,9 @@ Sign in to GitHub with access to this repository. Check **Settings > System > Ab
 - **Portable:** Extract the ZIP to a folder and run `Unpack.exe`. No setup is required.
 
 The [latest release](https://github.com/rusty-win-tools/Unpack/releases/latest) includes standalone executables and checksums.
-To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt` (portable files) or `MSI-SHA256SUMS.txt` (installers).
+To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
+`Get-FileHash .\Unpack-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
+Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
 
 ## Browse and extract
 
@@ -46,6 +48,22 @@ Choose **Deflate** for compression or **Store only** to pack files without recom
 - Output is staged beside the chosen destination and published only after completion with no replacement. Cancel requests are cooperative; a decoder may need to finish its current operation. A crash or power loss can leave a staging file or folder. Allow enough disk space for all selected data.
 - Limits: 50,000 entries or output paths, 48 path levels, 8 MiB of entry names, 2 GiB per file, 8 GiB expanded in total, 9 GiB input or TAR stream. The new output file or folder path must fit 259 UTF-16 units. Size and expansion checks also apply while decoding. Exceptionally high expansion, large dictionaries or unusual metadata may be refused.
 - ZIP supports Store, Deflate and Deflate64 reading. RAR uses a single-volume RAR 1.5–4.x/5 reader. 7z supports common codecs including LZMA and LZMA2. Encrypted, split, sparse, self-extracting and uncommon codec variants may not open. TAR paths must be UTF-8. Solid 7z and compressed TAR may require decoding unselected data. Extraction writes regular files and folders, not stored permissions, timestamps, attributes or streams.
+
+## Worksets and offline guide
+
+Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
+saved worksets and the built-in guide. Press Enter to open the first matching page.
+Choose **Build**, add pages in the order you use them, rearrange the steps and
+save a named workset. Reopen it under **Saved** and choose a step to go there.
+Press **Ctrl+Alt+J** again to pick up at the next step. A step changes the view;
+it never automatically runs a command. Up to 24 worksets are stored locally in
+`worksets.txt` alongside appearance settings.
+
+To reuse inputs, drop them into the app first. **Attach last drop** adds up to
+64 local paths to a draft. Saving records the paths in plain text, not the files
+or unsaved changes. Review the list and use **Open inputs in this view** to send
+it through the normal drop handler. Existing format and item limits still apply.
+Removing a workset never removes source files.
 
 ## Privacy and build
 
