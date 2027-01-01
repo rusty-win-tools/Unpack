@@ -17,7 +17,13 @@ public sealed partial class MainWindow
     private Func<string, Task>? readArchive;
     private Func<string[], Task>? receiveSources;
     private readonly StackPanel writeReview = new() { Spacing = 10, Visibility = Visibility.Collapsed };
-    private readonly TextBlock operation = PathLabel("Choose an extraction or ZIP destination first.");
+    private readonly StackPanel reviewPrompt = new() { Spacing = 10 };
+    private readonly TextBlock reviewScope = PathLabel("");
+    private readonly TextBlock reviewTarget = PathLabel("");
+    private readonly TextBlock reviewFiles = RustyUi.Cell("", numeric: true);
+    private readonly TextBlock reviewFolders = RustyUi.Cell("", numeric: true);
+    private readonly TextBlock reviewSize = RustyUi.Cell("", numeric: true);
+    private string operation = "";
     private readonly StackPanel completed = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBlock receipt = PathLabel("");
     private readonly List<Button> copyErrors = [];
@@ -129,13 +135,6 @@ public sealed partial class MainWindow
         _ => $"{bytes:N0} B"
     };
 
-    private static StackPanel ArchiveRow(params UIElement[] items)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var item in items) row.Children.Add(item);
-        return row;
-    }
-
     private static Grid ArchivePair(FrameworkElement content, FrameworkElement action)
     {
         var grid = new Grid { ColumnSpacing = 12 };
@@ -153,9 +152,9 @@ public sealed partial class MainWindow
         VerticalAlignment = VerticalAlignment.Center
     };
 
-    private Grid ArchiveLayout(params UIElement[] cards)
+    private Grid ArchiveLayout(EntryBrowser browser, params UIElement[] cards)
     {
-        var content = new StackPanel { Spacing = 12 };
+        var content = new StackPanel { Spacing = 12, Padding = new(0, 0, 6, 4) };
         var copy = ActionButton("Copy last error details", () =>
         {
             CopyArchivePath(lastFailure, "Error details copied.");
@@ -166,9 +165,12 @@ public sealed partial class MainWindow
         content.Children.Add(copy);
         foreach (var card in cards) content.Children.Add(card);
         var scroll = new ScrollViewer { Content = content, HorizontalScrollMode = ScrollMode.Disabled };
+        scroll.SizeChanged += (_, args) => browser.Fit(args.NewSize.Height);
         var bar = new ProgressBar();
         var label = Caption("");
         label.VerticalAlignment = VerticalAlignment.Center;
+        label.MaxLines = 2;
+        label.TextWrapping = TextWrapping.Wrap;
         var cancel = ActionButton("Cancel", CancelJob);
         var activity = new StackPanel
         {
@@ -243,21 +245,27 @@ public sealed partial class MainWindow
         }
     }
 
-    private Grid Destination(TextBlock parent, TextBox name)
+    private StackPanel Destination(TextBlock parent, TextBox name)
     {
         name.TextChanged += (_, _) => DiscardReview();
-        return ArchivePair(new StackPanel { Spacing = 6, Children = { parent, name } },
-            ActionButton("Choose parent folder", async () =>
-            {
-                if (await OpenFolderAsync() is string path) { DiscardReview(); parent.Text = path; }
-            }));
+        var choose = ActionButton("Change", async () =>
+        {
+            if (await OpenFolderAsync() is string path) { DiscardReview(); parent.Text = path; }
+        });
+        AutomationProperties.SetName(choose, "Change parent folder");
+        return new StackPanel
+        {
+            Spacing = 8,
+            Children = { ArchivePair(Caption("Parent folder"), choose), RustyUi.Inset(parent), name }
+        };
     }
 
     private void DiscardReview()
     {
         approval = 0;
         writeReview.Visibility = Visibility.Collapsed;
-        operation.Text = "Choose an extraction or ZIP destination first.";
+        reviewPrompt.Visibility = ShowIf(completed.Visibility != Visibility.Visible);
+        operation = "";
     }
 
     private async Task ReviewArchive(object request, int page, string scope)
@@ -273,11 +281,18 @@ public sealed partial class MainWindow
             reviewed.Load(await ArchiveCall(new { op = "reviewed", id }));
             int count = plan.GetProperty("count").GetInt32(), files = plan.GetProperty("files").GetInt32();
             var size = FileSize(plan.GetProperty("size").GetInt64());
-            operation.Text = $"{scope}\n{files:N0} files  ·  {count - files:N0} folder entries  ·  {size} expanded\n\n{plan.GetProperty("target").GetString()}";
+            reviewScope.Text = scope;
+            reviewTarget.Text = plan.GetProperty("target").GetString() ?? "";
+            reviewFiles.Text = $"{files:N0}";
+            reviewFolders.Text = $"{count - files:N0}";
+            reviewSize.Text = size;
+            operation = $"{scope}\n{files:N0} files  ·  {count - files:N0} folder entries  ·  {size} expanded\n\n{reviewTarget.Text}";
             origin = page;
             approval = id;
+            reviewPrompt.Visibility = Visibility.Collapsed;
             writeReview.Visibility = Visibility.Visible;
             GoTo(2);
+            archivePages[2].Body.ChangeView(null, 0, null);
         }
         finally
         {
@@ -290,15 +305,16 @@ public sealed partial class MainWindow
     {
         if (ArchiveWorking || approval == 0) return;
         string action = origin == 0 ? "Extract" : "Create ZIP";
-        if (!await ConfirmAsync(action, $"{operation.Text}\n\nAll reviewed paths are included, even if filtered. Existing files and folders are never replaced.", action)) return;
+        if (!await ConfirmAsync(action, $"{operation}\n\nAll reviewed paths are included, even if filtered. Existing files and folders are never replaced.", action)) return;
         var id = approval;
-        var description = operation.Text;
+        var description = operation;
         DiscardReview();
         var result = await ArchiveJob(new { op = "commit", id }, action);
         lastOutput = result.GetProperty("target").GetString() ?? "";
         savedZip = origin == 1;
         if (openZip != null) openZip.Visibility = ShowIf(savedZip);
         receipt.Text = description;
+        reviewPrompt.Visibility = Visibility.Collapsed;
         completed.Visibility = Visibility.Visible;
         GoTo(2);
         archivePages[2].Body.ChangeView(null, 0, null);
@@ -323,32 +339,56 @@ public sealed partial class MainWindow
     {
         reviewed = new EntryBrowser(this, false);
         var back = ActionButton("Back", () => { GoTo(origin); return Task.CompletedTask; });
-        writeReview.Children.Add(ArchivePair(Heading("Paths to write"), back));
-        writeReview.Children.Add(reviewed.View);
-        writeReview.Children.Add(ArchiveRow(ActionButton("Confirm and write…", CommitArchive, true), ActionButton("Cancel review", async () =>
+        reviewPrompt.Children.Add(RustyUi.Empty("\uE73A", "Nothing to write yet",
+            "Choose a destination for your extraction or ZIP, then review the paths before writing."));
+        reviewPrompt.Children.Add(RustyUi.Toolbar(
+            ActionButton("Inspect archive", () => { GoTo(0); return Task.CompletedTask; }),
+            ActionButton("Create ZIP", () => { GoTo(1); return Task.CompletedTask; })));
+        var write = ActionButton("Confirm and write…", CommitArchive, true);
+        ToolTipService.SetToolTip(write, "Confirm and write (Ctrl+Enter)");
+        var cancel = ActionButton("Cancel review", async () =>
         {
             DiscardReview();
             await CallAsync(new { op = "cancel" });
             GoTo(origin);
-        })));
+        });
+        var paths = Card(new StackPanel { Spacing = 10, Children = { Heading("Paths to write"), reviewed.View } });
+        var summary = Card(new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                ArchivePair(Heading("Destination"), back), RustyUi.Inset(reviewTarget), reviewScope,
+                RustyUi.Cells((Caption("Files"), 1), (reviewFiles, 1)),
+                RustyUi.Cells((Caption("Folder entries"), 1), (reviewFolders, 1)),
+                RustyUi.Cells((Caption("Expanded"), 1), (reviewSize, 1)),
+                PathLabel("Filtering does not change what will be written. Existing paths are never replaced."),
+                RustyUi.Toolbar(write, cancel)
+            }
+        });
+        summary.VerticalAlignment = VerticalAlignment.Top;
+        writeReview.Children.Add(RustyUi.Pair(paths, summary, 800, 1.8));
         openZip = ActionButton("Open ZIP", () => savedZip && readArchive != null ? readArchive(lastOutput) : Task.CompletedTask);
         completed.Children.Add(ArchivePair(Heading("Last completed operation"), ActionButton("Dismiss", () =>
         {
             completed.Visibility = Visibility.Collapsed;
+            reviewPrompt.Visibility = ShowIf(approval == 0);
             return Task.CompletedTask;
         })));
         completed.Children.Add(receipt);
-        completed.Children.Add(ArchiveRow(openZip, ActionButton("Show in Explorer", RevealArchive),
+        completed.Children.Add(RustyUi.Toolbar(openZip, ActionButton("Show in Explorer", RevealArchive),
             ActionButton("Copy output path", () => { CopyArchivePath(lastOutput); return Task.CompletedTask; })));
         ArchiveShortcut(VirtualKey.Enter, CommitArchive, 2);
-        return ArchiveLayout(Card(new StackPanel { Spacing = 10, Children = { operation, writeReview } }), completed);
+        return ArchiveLayout(reviewed, reviewPrompt, writeReview, completed);
     }
 
     private Grid ArchivePage()
     {
         var browser = new EntryBrowser(this, true);
-        const string prompt = "Open or drop a ZIP, RAR, 7z, TAR or TAR.GZ archive to inspect it. Drop multiple paths to prepare a ZIP.";
-        var archive = PathLabel(prompt);
+        var empty = RustyUi.Empty("\uE8B7", "Inspect an archive",
+            "Drop a ZIP, RAR, 7z, TAR or TAR.GZ file here to browse and test its contents. Drop multiple files to prepare a ZIP instead.");
+        var archive = PathLabel("");
+        var facts = new Border();
         var parent = PathLabel("");
         var folder = new TextBox { Header = "New folder name", MaxLength = 255 };
         var details = new StackPanel { Visibility = Visibility.Collapsed, Spacing = 12 };
@@ -357,14 +397,21 @@ public sealed partial class MainWindow
             await ArchiveJob(new { op = "test" }, "Testing all entries");
             Notify($"Test passed. {browser.Count:N0} entries decoded. Plain TAR checks headers only. This is not a safety scan.", InfoBarSeverity.Success);
         });
-        var extractCard = new StackPanel { Spacing = 10 };
+        var extract = new StackPanel { Spacing = 10 };
+        var extractCard = Card(extract);
+        extractCard.VerticalAlignment = VerticalAlignment.Top;
+        var tools = new Border { Visibility = Visibility.Collapsed };
         async Task Read(string path)
         {
             if ((browser.Checked.Count > 0 || approval != 0) && !await ConfirmAsync("Open another archive?", "Your current checks and destination review will be cleared.", "Open")) return;
             var result = await ArchiveJob(new { op = "open", path }, "Checking archive");
             DiscardReview();
             GoTo(0);
-            archive.Text = $"{path}\n{result.GetProperty("format").GetString()}  ·  {FileSize(result.GetProperty("packed").GetInt64())} packed";
+            archive.Text = path;
+            facts.Child = RustyUi.Toolbar(
+                RustyUi.Badge(result.GetProperty("format").GetString() ?? ""),
+                RustyUi.Badge($"{FileSize(result.GetProperty("packed").GetInt64())} packed"),
+                RustyUi.Badge($"{FileSize(result.GetProperty("size").GetInt64())} expanded"));
             parent.Text = Path.GetDirectoryName(path) ?? "";
             folder.Text = Path.GetFileNameWithoutExtension(path);
             if (folder.Text.EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
@@ -372,7 +419,10 @@ public sealed partial class MainWindow
             browser.Load(result);
             test.IsEnabled = browser.Count > 0;
             extractCard.Visibility = ShowIf(browser.Count > 0);
+            tools.Visibility = Visibility.Visible;
+            empty.Visibility = Visibility.Collapsed;
             details.Visibility = Visibility.Visible;
+            archivePages[0].Body.ChangeView(null, 0, null);
         }
         readArchive = Read;
         async Task Browse()
@@ -381,15 +431,18 @@ public sealed partial class MainWindow
             if (path != null) await Read(path);
         }
         var open = ActionButton("Open archive", Browse, true);
+        ToolTipService.SetToolTip(open, "Open archive (Ctrl+O)");
         var close = ActionButton("Close archive", async () =>
         {
             if (browser.Checked.Count > 0 && !await ConfirmAsync("Close archive?", "The current checks will be cleared.", "Close")) return;
             await CallAsync(new { op = "closeArchive" });
             DiscardReview();
-            details.Visibility = Visibility.Collapsed;
-            archive.Text = prompt;
+            tools.Visibility = details.Visibility = Visibility.Collapsed;
+            empty.Visibility = Visibility.Visible;
+            archive.Text = "";
             browser.Clear();
         });
+        tools.Child = RustyUi.Toolbar(test, close);
         Task Extract(bool all, int? single = null, string entry = "") => ReviewArchive(new
         {
             op = "previewExtract", parent = parent.Text, name = folder.Text, all,
@@ -411,26 +464,34 @@ public sealed partial class MainWindow
             else if (hostIndex == 0 && details.Visibility == Visibility.Visible) browser.CheckFiltered();
             return Task.CompletedTask;
         });
-        details.Children.Add(Card(new StackPanel
+        var selected = ActionButton("Review selected", () => Extract(false), true);
+        var allEntries = ActionButton("Review all", () => Extract(true));
+        var normalStyle = allEntries.Style;
+        browser.ChecksChanged = count =>
         {
-            Spacing = 10,
-            Children = { ArchivePair(Heading("Contents"), ArchiveRow(test, close)), browser.View }
-        }));
-        extractCard.Children.Add(Heading("Extract to a new folder"));
-        extractCard.Children.Add(Destination(parent, folder));
-        extractCard.Children.Add(ArchiveRow(ActionButton("Review selected", () => Extract(false), true),
-            ActionButton("Review all", () => Extract(true))));
-        details.Children.Add(Card(extractCard));
-        return ArchiveLayout(Card(ArchivePair(archive, open)), details);
+            selected.IsEnabled = count > 0;
+            selected.Content = count == 0 ? "Review selected" : $"Review {count:N0} checked";
+            allEntries.Style = count == 0 ? selected.Style : normalStyle;
+        };
+        extract.Children.Add(Heading("Extract to a new folder"));
+        extract.Children.Add(Destination(parent, folder));
+        extract.Children.Add(RustyUi.Toolbar(selected, allEntries));
+        var contents = Card(new StackPanel { Spacing = 10, Children = { Heading("Contents"), browser.View } });
+        details.Children.Add(RustyUi.Pair(archive, facts, 740, 1.45));
+        details.Children.Add(RustyUi.Pair(contents, extractCard, 810, 1.9));
+        return ArchiveLayout(browser, RustyUi.Toolbar(open, tools), empty, details);
     }
 
     private Grid CreateZipPage()
     {
         var browser = zipBrowser = new EntryBrowser(this, false);
         var roots = new List<string>();
-        var sources = new ListView { MaxHeight = 144, SelectionMode = ListViewSelectionMode.Extended };
+        var sources = new ListView { MaxHeight = 112, SelectionMode = ListViewSelectionMode.Extended, Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(sources, "Source files and folders");
-        var description = Caption("Drop local files or folder trees, including empty folders. Ctrl+S reviews the ZIP.");
+        var sourceTitle = Heading("Sources");
+        var empty = RustyUi.Empty("\uE7B8", "Add files or drop folders here",
+            "Folder structure and empty folders are included. Review your ZIP before writing it with Ctrl+S.");
+        var manage = new Border { Visibility = Visibility.Collapsed };
         var output = new StackPanel { Visibility = Visibility.Collapsed, Spacing = 12 };
         var parent = PathLabel("");
         var name = new TextBox { Header = "New ZIP file name", Text = "Archive.zip", MaxLength = 255 };
@@ -442,6 +503,9 @@ public sealed partial class MainWindow
             DiscardReview();
             GoTo(1);
             roots = result.GetProperty("roots").EnumerateArray().Select(x => x.GetString() ?? "").ToList();
+            sourceTitle.Text = roots.Count == 0 ? "Sources" : $"Sources · {roots.Count:N0}";
+            empty.Visibility = ShowIf(roots.Count == 0);
+            manage.Visibility = sources.Visibility = ShowIf(roots.Count != 0);
             sources.Items.Clear();
             foreach (var root in roots)
             {
@@ -449,7 +513,14 @@ public sealed partial class MainWindow
                 copy.Click += (_, _) => CopyArchivePath(root);
                 var remove = new MenuFlyoutItem { Text = "Remove from ZIP" };
                 remove.Click += async (_, _) => await GuardAsync(() => Prepare(roots.Where(path => path != root)));
-                sources.Items.Add(new ListViewItem { Content = root, ContextFlyout = new MenuFlyout { Items = { copy, remove } } });
+                var item = new ListViewItem
+                {
+                    Style = StyleFor("ResultItem"), Tag = root, Content = RustyUi.Cell(root),
+                    ContextFlyout = new MenuFlyout { Items = { copy, remove } }
+                };
+                ToolTipService.SetToolTip(item, root);
+                AutomationProperties.SetName(item, root);
+                sources.Items.Add(item);
             }
             sources.SelectedIndex = roots.Count - 1;
             if (name.Text == suggested)
@@ -479,7 +550,7 @@ public sealed partial class MainWindow
         }
         async Task RemoveSources()
         {
-            var selected = sources.SelectedItems.Cast<ListViewItem>().Select(item => (string)item.Content).ToHashSet();
+            var selected = sources.SelectedItems.Cast<ListViewItem>().Select(item => (string)item.Tag).ToHashSet();
             if (selected.Count == 0) { Notify("Select one or more sources to remove."); return; }
             await Prepare(roots.Where(path => !selected.Contains(path)));
         }
@@ -497,41 +568,50 @@ public sealed partial class MainWindow
         ArchiveShortcut(VirtualKey.S, Save, 1);
         ArchiveShortcut(VirtualKey.O, AddFiles, 1, true);
         ArchiveShortcut(VirtualKey.R, () => Prepare(roots), 1);
-        var commands = ArchiveRow(
-            ActionButton("Add files", AddFiles, true),
-            ActionButton("Add folders", AddFolders),
+        manage.Child = RustyUi.Toolbar(
             ActionButton("Remove", RemoveSources),
             ActionButton("Refresh", () => Prepare(roots)),
             ActionButton("Clear", () => Prepare(Array.Empty<string>())));
-        output.Children.Add(Card(new StackPanel { Spacing = 10, Children = { Heading("ZIP contents"), browser.View } }));
-        output.Children.Add(Card(new StackPanel
+        var commands = RustyUi.Toolbar(ActionButton("Add files", AddFiles, true), ActionButton("Add folders", AddFolders), manage);
+        var contents = Card(new StackPanel { Spacing = 10, Children = { Heading("ZIP contents"), browser.View } });
+        var review = ActionButton("Review ZIP", Save, true);
+        ToolTipService.SetToolTip(review, "Review ZIP (Ctrl+S)");
+        var destination = Card(new StackPanel
         {
             Spacing = 10,
-            Children =
-            {
-                Heading("Destination"), Destination(parent, name),
-                ArchivePair(compress, ActionButton("Review ZIP", Save, true))
-            }
-        }));
-        return ArchiveLayout(Card(new StackPanel { Spacing = 8, Children = { Heading("Sources"), description, commands, sources } }), output);
+            Children = { Heading("Destination"), Destination(parent, name), compress, review }
+        });
+        destination.VerticalAlignment = VerticalAlignment.Top;
+        output.Children.Add(RustyUi.Pair(contents, destination, 800, 1.9));
+        return ArchiveLayout(browser, Card(new StackPanel
+        {
+            Spacing = 8,
+            Children = { RustyUi.Pair(sourceTitle, commands, 645, .32), empty, sources }
+        }), output);
     }
 
     private sealed class EntryBrowser
     {
         private sealed record Entry(int Index, string Path, bool Directory, long Size, long? Packed);
         private const int PerPage = 80;
-        private readonly ListView list = new() { Height = 255 };
+        private readonly ListView list = new() { MaxHeight = 300 };
         private readonly TextBox query = new() { PlaceholderText = "Filter paths" };
         private readonly ComboBox order = new() { Items = { "Original order", "Path A–Z", "Largest first" }, SelectedIndex = 0 };
         private readonly TextBlock summary = Caption("");
         private readonly TextBlock detail = PathLabel("");
+        private readonly Border header = RustyUi.Inset(new Grid());
+        private readonly Border empty = new();
+        private readonly Button previous = IconButton("\uE76B", "Previous page");
+        private readonly Button next = IconButton("\uE76C", "Next page");
         private readonly bool selectable;
         private readonly MainWindow window;
         private Entry[] entries = [], filtered = [];
         private int page;
-        private bool updating;
+        private long total;
+        private bool updating, showPacked;
         public int Count => entries.Length;
         public HashSet<int> Checked { get; } = [];
+        public Action<int>? ChecksChanged { get; set; }
         public Func<int, string, Task>? Extract { get; set; }
         public StackPanel View { get; } = new() { Spacing = 8 };
 
@@ -543,25 +623,31 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(query, "Filter entry paths");
             AutomationProperties.SetName(order, "Entry sort order");
             AutomationProperties.SetName(list, selectable ? "Archive entries" : "Planned entries");
+            ToolTipService.SetToolTip(query, "Filter entry paths (Ctrl+F)");
+            summary.TextWrapping = TextWrapping.Wrap;
+            summary.VerticalAlignment = VerticalAlignment.Center;
+            header.Padding = new(selectable ? 44 : 8, 6, 8, 6);
+            previous.Click += (_, _) => { if (page > 0) { page--; Display(); } };
+            next.Click += (_, _) => { if ((page + 1) * PerPage < filtered.Length) { page++; Display(); } };
             View.Children.Add(ArchivePair(query, order));
-            View.Children.Add(summary);
+            View.Children.Add(ArchivePair(summary, RustyUi.Toolbar(previous, next)));
+            View.Children.Add(header);
             View.Children.Add(list);
-            View.Children.Add(detail);
+            View.Children.Add(empty);
             Button Command(string text, Action action) => window.ActionButton(text, () => { action(); return Task.CompletedTask; });
-            var actions = ArchiveRow(Command("Previous", () => { if (page > 0) { page--; Display(); } }),
-                Command("Next", () => { if ((page + 1) * PerPage < filtered.Length) { page++; Display(); } }));
             if (selectable)
             {
-                actions.Children.Add(Command("Check filtered", CheckFiltered));
-                actions.Children.Add(Command("Uncheck filtered", () =>
-                {
-                    window.DiscardReview();
-                    Checked.ExceptWith(filtered.Select(e => e.Index));
-                    Display();
-                }));
-                actions.Children.Add(Command("Clear checks", () => { window.DiscardReview(); Checked.Clear(); Display(); }));
+                View.Children.Add(RustyUi.Toolbar(
+                    Command("Check filtered", CheckFiltered),
+                    Command("Uncheck filtered", () =>
+                    {
+                        window.DiscardReview();
+                        Checked.ExceptWith(filtered.Select(e => e.Index));
+                        Display();
+                    }),
+                    Command("Clear checks", () => { window.DiscardReview(); Checked.Clear(); Display(); })));
             }
-            View.Children.Add(actions);
+            View.Children.Add(detail);
             query.TextChanged += (_, _) => Filter();
             order.SelectionChanged += (_, _) => Filter();
             list.SelectionChanged += (_, changes) =>
@@ -570,6 +656,7 @@ public sealed partial class MainWindow
                 if (selectable) window.DiscardReview();
                 foreach (ListViewItem item in changes.RemovedItems)
                     if (item.Tag is Entry removed) Checked.Remove(removed.Index);
+                if (list.SelectedItems.Count == 0) detail.Text = SelectionHint;
                 foreach (ListViewItem item in changes.AddedItems)
                 {
                     if (item.Tag is not Entry entry) continue;
@@ -579,6 +666,22 @@ public sealed partial class MainWindow
                 }
                 UpdateSummary();
             };
+        }
+
+        public void Fit(double height) => list.MaxHeight = Math.Clamp(height - 335, 185, 700);
+
+        private string SelectionHint => selectable
+            ? "Checking a folder includes all its contents, even when filtered."
+            : "Select a path to inspect its planned location.";
+
+        private Grid Columns(string path, string type, string packed, string size, bool titles = false)
+        {
+            var name = RustyUi.Cell(path, muted: titles);
+            var kind = RustyUi.Cell(type, muted: true);
+            var expanded = RustyUi.Cell(size, numeric: true, muted: titles);
+            return showPacked
+                ? RustyUi.Cells((name, 2.6), (kind, .85), (RustyUi.Cell(packed, numeric: true, muted: true), 1.25), (expanded, 1.25))
+                : RustyUi.Cells((name, 3), (kind, .9), (expanded, 1.15));
         }
 
         public void FocusFilter()
@@ -601,6 +704,9 @@ public sealed partial class MainWindow
                 new Entry(i, item.GetProperty("path").GetString() ?? "", item.GetProperty("directory").GetBoolean(),
                     item.GetProperty("size").GetInt64(), item.GetProperty("packed").ValueKind == JsonValueKind.Number
                         ? item.GetProperty("packed").GetInt64() : null)).ToArray();
+            total = entries.Sum(e => e.Size);
+            showPacked = entries.Any(e => e.Packed != null);
+            header.Child = Columns("Path", "Type", "Packed", "Size", true);
             query.Text = "";
             Filter();
         }
@@ -608,6 +714,7 @@ public sealed partial class MainWindow
         public void Clear()
         {
             entries = [];
+            total = 0;
             Checked.Clear();
             query.Text = "";
             Filter();
@@ -631,27 +738,37 @@ public sealed partial class MainWindow
         {
             var first = filtered.Length == 0 ? 0 : page * PerPage + 1;
             var last = Math.Min((page + 1) * PerPage, filtered.Length);
-            summary.Text = $"{first:N0}–{last:N0} of {filtered.Length:N0} matches  ·  {entries.Length:N0} total  ·  {FileSize(entries.Sum(e => e.Size))}"
+            var range = filtered.Length == entries.Length ? "" : $"{filtered.Length:N0} matches of ";
+            var shown = filtered.Length > PerPage ? $"{first:N0}–{last:N0} / " : "";
+            summary.Text = $"{shown}{range}{entries.Length:N0} entries  ·  {FileSize(total)}"
                 + (selectable ? $"  ·  {Checked.Count:N0} checked" : "");
+            ChecksChanged?.Invoke(Checked.Count);
         }
 
         private void Display()
         {
             updating = true;
             list.Items.Clear();
-            detail.Text = entries.Length == 0 ? "No entries." : filtered.Length == 0 ? "No matching entries."
-                : selectable ? "Checking a folder includes all its contents, even when filtered." : "Select a path to inspect its planned location.";
+            detail.Text = SelectionHint;
+            previous.IsEnabled = page > 0;
+            next.IsEnabled = (page + 1) * PerPage < filtered.Length;
+            previous.Visibility = next.Visibility = ShowIf(filtered.Length > PerPage);
+            header.Visibility = list.Visibility = detail.Visibility = ShowIf(filtered.Length > 0);
+            empty.Visibility = ShowIf(filtered.Length == 0);
+            if (filtered.Length == 0)
+                empty.Child = entries.Length == 0
+                    ? RustyUi.Empty("\uE8B7", "No entries", "This archive contains no files or folders.")
+                    : RustyUi.Empty("\uE721", "No matching paths", "Clear the filter or try part of a folder or file name.");
             foreach (var entry in filtered.Skip(page * PerPage).Take(PerPage))
             {
-                var file = new TextBlock { Text = entry.Path, TextTrimming = TextTrimming.CharacterEllipsis };
                 string extension = Path.GetExtension(entry.Path).TrimStart('.');
-                string type = extension.Length is > 0 and <= 7 ? extension.ToUpperInvariant() : "File";
-                var tag = Caption(entry.Directory ? "Folder" : entry.Packed is long compressed
-                    ? $"{type}  ·  {FileSize(compressed)} packed  ·  {FileSize(entry.Size)}" : $"{type}  ·  {FileSize(entry.Size)}");
+                string type = entry.Directory ? "Folder" : extension.Length is > 0 and <= 7 ? extension.ToUpperInvariant() : "File";
+                string packed = !entry.Directory && entry.Packed is long compressed ? FileSize(compressed) : "—";
+                string size = entry.Directory ? "—" : FileSize(entry.Size);
                 var item = new ListViewItem
                 {
-                    Tag = entry, Content = ArchivePair(file, tag),
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch
+                    Tag = entry, Style = StyleFor("ResultItem"), Padding = new(8, 3, 8, 3),
+                    Content = Columns(entry.Path, type, packed, size)
                 };
                 var menu = new MenuFlyout();
                 if (Extract is { } extract)
@@ -669,8 +786,10 @@ public sealed partial class MainWindow
                 copy.Click += (_, _) => window.CopyArchivePath(entry.Path);
                 menu.Items.Add(copy);
                 item.ContextFlyout = menu;
-                ToolTipService.SetToolTip(item, entry.Path);
-                AutomationProperties.SetName(item, $"{entry.Path}, {tag.Text}");
+                var description = $"{entry.Path}, {type}" + (entry.Directory ? "" : $", {size}")
+                    + (packed != "—" ? $", {packed} packed" : "");
+                ToolTipService.SetToolTip(item, description);
+                AutomationProperties.SetName(item, description);
                 list.Items.Add(item);
                 if (Checked.Contains(entry.Index)) item.IsSelected = true;
             }
