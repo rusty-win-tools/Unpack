@@ -54,6 +54,13 @@ Choose **Deflate** for compression or **Store only** to pack files without recom
 - Limits: 50,000 entries or output paths, 48 path levels, 8 MiB of entry names, 2 GiB per file, 8 GiB expanded in total, 9 GiB input or TAR stream. The new output file or folder path must fit 259 UTF-16 units. Size and expansion checks also apply while decoding. Exceptionally high expansion, large dictionaries or unusual metadata may be refused.
 - ZIP supports Store, Deflate and Deflate64 reading. RAR uses a single-volume RAR 1.5–4.x/5 reader. 7z supports common codecs including LZMA and LZMA2. Encrypted, split, sparse, self-extracting and uncommon codec variants may not open. TAR paths must be UTF-8. Solid 7z and compressed TAR may require decoding unselected data. Extraction writes regular files and folders, not stored permissions, timestamps, attributes or streams.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
